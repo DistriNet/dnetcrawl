@@ -2,11 +2,10 @@
 
 import asyncio
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any
 
 import pika
 import pytest
-from pika.channel import Channel
 from pika.spec import Basic
 
 import dnetcrawl.queues.rabbitmq
@@ -28,7 +27,8 @@ class FakeConnection:
         self.parameters: pika.connection.Parameters | None = None
 
     def channel(self, on_open_callback: Callback) -> "FakeChannel":
-        channel = FakeChannel(self)
+        """Opens the channel made for this connection, or a new one."""
+        channel = self.channels[0] if self.channels else FakeChannel(self)
         loop = asyncio.get_running_loop()
         if self.fail_channel:
             loop.call_soon(channel.broker_close, Exception("access refused"))
@@ -186,10 +186,34 @@ class AutoReplyChannel(FakeChannel):
         callback(None)
 
 
-def rabbitmq_queue(channel: FakeChannel, prefetch: int = 1) -> RabbitMQQueue:
-    return RabbitMQQueue(
-        cast(Channel, channel), "commands", exchange="ex", prefetch=prefetch
+def patch_connection(
+    monkeypatch: pytest.MonkeyPatch, connection: FakeConnection
+) -> None:
+    """Makes `RabbitMQQueue.connect` open `connection`."""
+
+    def open_connection(
+        parameters: pika.connection.Parameters,
+        on_open_callback: Callback,
+        on_open_error_callback: Callable[[Any, Any], None],
+    ) -> FakeConnection:
+        connection.parameters = parameters
+        asyncio.get_running_loop().call_soon(on_open_callback, connection)
+        return connection
+
+    monkeypatch.setattr(
+        dnetcrawl.queues.rabbitmq, "AsyncioConnection", open_connection
     )
+
+
+async def rabbitmq_queue(
+    channel: FakeChannel, prefetch: int = 1
+) -> RabbitMQQueue:
+    """A queue connected over `channel`."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        patch_connection(monkeypatch, channel.connection)
+        return await RabbitMQQueue.connect(
+            "amqp://localhost", "commands", exchange="ex", prefetch=prefetch
+        )
 
 
 async def delivered(
@@ -205,7 +229,7 @@ def tx_calls(channel: FakeChannel) -> list[str]:
 
 async def test_consumes_one_message_at_a_time() -> None:
     channel = FakeChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
 
     message = await delivered(channel, queue)
 
@@ -217,7 +241,7 @@ async def test_consumes_one_message_at_a_time() -> None:
 
 async def test_ack_publishes_and_acks_in_one_transaction() -> None:
     channel = AutoReplyChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     message = await delivered(channel, queue, tag=7)
     channel.calls.clear()
 
@@ -233,7 +257,7 @@ async def test_ack_publishes_and_acks_in_one_transaction() -> None:
 
 async def test_transaction_mode_is_selected_once() -> None:
     channel = AutoReplyChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     first = await delivered(channel, queue, tag=1)
     await queue.ack(first)
     second = await delivered(channel, queue, tag=2)
@@ -244,14 +268,14 @@ async def test_transaction_mode_is_selected_once() -> None:
 
 async def test_prefetch_sets_qos() -> None:
     channel = FakeChannel()
-    rabbitmq_queue(channel, prefetch=3)
+    await rabbitmq_queue(channel, prefetch=3)
 
     assert channel.calls == [("qos", 3)]
 
 
 async def test_requeue_nacks_in_a_transaction() -> None:
     channel = AutoReplyChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     message = await delivered(channel, queue, tag=7)
     channel.calls.clear()
 
@@ -267,7 +291,7 @@ async def test_requeue_nacks_in_a_transaction() -> None:
 @pytest.mark.parametrize("again", ["ack", "requeue"])
 async def test_acked_message_cannot_be_acked_again(again: str) -> None:
     channel = AutoReplyChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     message = await delivered(channel, queue)
     await queue.ack(message)
     channel.calls.clear()
@@ -280,7 +304,7 @@ async def test_acked_message_cannot_be_acked_again(again: str) -> None:
 
 async def test_published_priority_is_clamped_to_amqp_range() -> None:
     channel = AutoReplyChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     channel.calls.clear()
 
     await queue.publish(
@@ -297,7 +321,7 @@ async def test_published_priority_is_clamped_to_amqp_range() -> None:
 
 async def test_channel_close_fails_waiting_ack() -> None:
     channel = FakeChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     message = await delivered(channel, queue)
     asyncio.get_running_loop().call_soon(
         channel.broker_close, Exception("gone")
@@ -310,7 +334,7 @@ async def test_channel_close_fails_waiting_ack() -> None:
 @pytest.mark.parametrize("lost", ["channel", "connection"])
 async def test_lost_channel_or_connection_fails_iteration(lost: str) -> None:
     channel = FakeChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     close = (
         channel.broker_close if lost == "channel" else channel.connection.lose
     )
@@ -323,7 +347,7 @@ async def test_lost_channel_or_connection_fails_iteration(lost: str) -> None:
 
 async def test_cancelled_consumer_ends_iteration_but_keeps_in_flight() -> None:
     channel = AutoReplyChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     message = await delivered(channel, queue)
     channel.broker_cancel()
 
@@ -335,7 +359,7 @@ async def test_cancelled_consumer_ends_iteration_but_keeps_in_flight() -> None:
 
 async def test_cancelled_ack_ignores_late_reply() -> None:
     channel = FakeChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     message = await delivered(channel, queue)
 
     async with asyncio.TaskGroup() as tg:
@@ -355,7 +379,7 @@ async def test_cancelled_ack_ignores_late_reply() -> None:
 async def test_failing_publish_rolls_back_without_ack() -> None:
     channel = AutoReplyChannel()
     channel.publish_error = ValueError("can't encode")
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     message = await delivered(channel, queue, tag=7)
 
     with pytest.raises(ValueError, match="can't encode"):
@@ -368,7 +392,7 @@ async def test_failing_publish_rolls_back_without_ack() -> None:
 
 async def test_ack_on_closed_channel_raises() -> None:
     channel = AutoReplyChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
     message = await delivered(channel, queue)
     channel.broker_close(Exception("gone"))
 
@@ -378,7 +402,7 @@ async def test_ack_on_closed_channel_raises() -> None:
 
 async def test_close_closes_connection_and_ends_iteration() -> None:
     channel = FakeChannel()
-    queue = rabbitmq_queue(channel)
+    queue = await rabbitmq_queue(channel)
 
     async with queue:
         pass
@@ -388,40 +412,17 @@ async def test_close_closes_connection_and_ends_iteration() -> None:
     assert await anext(queue, None) is None
 
 
-def fake_connections(
-    monkeypatch: pytest.MonkeyPatch, fail_channel: bool = False
-) -> list[FakeConnection]:
-    """Makes `RabbitMQQueue.connect` open fake connections."""
-    connections: list[FakeConnection] = []
-
-    def open_connection(
-        parameters: pika.connection.Parameters,
-        on_open_callback: Callback,
-        on_open_error_callback: Callable[[Any, Any], None],
-    ) -> FakeConnection:
-        connection = FakeConnection(fail_channel)
-        connection.parameters = parameters
-        connections.append(connection)
-        asyncio.get_running_loop().call_soon(on_open_callback, connection)
-        return connection
-
-    monkeypatch.setattr(
-        dnetcrawl.queues.rabbitmq, "AsyncioConnection", open_connection
-    )
-    return connections
-
-
 async def test_connected_queue_closes_its_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connections = fake_connections(monkeypatch)
+    connection = FakeConnection()
+    patch_connection(monkeypatch, connection)
 
     async with await RabbitMQQueue.connect(
         "amqp://user:p%40ss@rabbit:5673/crawl", "commands"
     ) as queue:
         assert queue.queue_name == "commands"
 
-    [connection] = connections
     parameters = connection.parameters
     assert parameters is not None
     assert parameters.host == "rabbit"
@@ -435,14 +436,19 @@ async def test_connected_queue_closes_its_connection(
     assert await anext(queue, None) is None
 
 
+def test_cannot_be_constructed_directly() -> None:
+    with pytest.raises(TypeError, match="connect"):
+        RabbitMQQueue()
+
+
 async def test_connect_closes_connection_if_channel_fails_to_open(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connections = fake_connections(monkeypatch, fail_channel=True)
+    connection = FakeConnection(fail_channel=True)
+    patch_connection(monkeypatch, connection)
 
     with pytest.raises(QueueClosedError, match="access refused"):
         await RabbitMQQueue.connect("amqp://localhost", "commands")
 
-    [connection] = connections
     assert connection.closed_by_client
     assert connection.is_closed  # Waited for it.

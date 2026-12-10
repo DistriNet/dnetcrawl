@@ -36,16 +36,14 @@ class RabbitMQQueue(Queue):
     Open one with `connect`.
     """
 
-    def __init__(
-        self,
-        channel: Channel,
-        queue_name: str,
-        exchange: str = "",
-        *,
-        prefetch: int = 1,
-    ):
-        """`prefetch`: unacked messages RabbitMQ sends ahead. `close` closes
-        the channel's connection."""
+    def __init__(self) -> None:
+        raise TypeError("Open a RabbitMQQueue with `RabbitMQQueue.connect`")
+
+    def _consume(
+        self, channel: Channel, queue_name: str, exchange: str, prefetch: int
+    ) -> None:
+        """Consumes `queue_name` on `channel`; closing the queue closes the
+        channel's connection."""
         self._channel = channel
         self.queue_name = queue_name
         self.exchange = exchange
@@ -81,7 +79,10 @@ class RabbitMQQueue(Queue):
         """Connects to RabbitMQ at an AMQP URL, e.g.
         `amqp://user:password@host:5672/vhost?heartbeat=30`; percent-encode
         the user, password and vhost. Closing the queue closes the
-        connection."""
+        connection.
+
+        `prefetch`: unacked messages RabbitMQ sends ahead.
+        """
         parameters = pika.URLParameters(url)
         connection = await _open_connection(parameters)
         try:
@@ -99,7 +100,10 @@ class RabbitMQQueue(Queue):
                 "prefetch": prefetch,
             },
         )
-        return cls(channel, queue_name, exchange, prefetch=prefetch)
+        # Skips `__init__`, which refuses direct construction.
+        queue = cls.__new__(cls)
+        cls._consume(queue, channel, queue_name, exchange, prefetch)
+        return queue
 
     async def __anext__(self) -> Message:
         try:
