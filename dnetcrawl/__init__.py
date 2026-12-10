@@ -1,4 +1,5 @@
-"""A crawler worker: visits commands from a queue with a browser engine.
+"""A plugin-based framework for distributed web crawling. A worker visits
+commands from a queue with a browser engine.
 
 Plugins live in `dnetcrawl.engines`, `dnetcrawl.browsers`,
 `dnetcrawl.generators`, `dnetcrawl.queues` and `dnetcrawl.stores`; each

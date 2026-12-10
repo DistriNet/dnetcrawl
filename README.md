@@ -1,13 +1,12 @@
 # Dnetcrawl
 
-A distributed web crawler built from plugins. Workers take commands from a
-queue, visit a page with a browser, store the result and queue the pages to
-visit next.
+A distributed web crawler framework built from plugins. Workers take commands
+from a queue, visit a page with a browser, store the result and queue the pages
+to visit next.
 
 ```
  queue --> worker --> seed generators --> engine --> store
    ^                                        |
-   |                                        |
    +------------- generators <--------------+
 ```
 

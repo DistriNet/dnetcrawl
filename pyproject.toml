@@ -1,7 +1,7 @@
 [project]
 name = "dnetcrawl"
 version = "0.1.0"
-description = "A distributed web crawler: workers pull commands from a queue, drive a browser, and store the results."
+description = "A plugin-based framework for distributed web crawling."
 readme = "README.md"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
