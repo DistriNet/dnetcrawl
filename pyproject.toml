@@ -1,0 +1,151 @@
+[project]
+name = "dnetcrawl"
+version = "0.1.0"
+description = "A distributed web crawler: workers pull commands from a queue, drive a browser, and store the results."
+readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "DistriNet, KU Leuven" }]
+keywords = ["crawler", "web-crawler", "chrome", "cdp", "distributed"]
+requires-python = ">=3.13"
+dependencies = [
+    "cattrs>=25.2.0",
+    "pika>=1.3.2",
+    "psutil>=7.1.0",
+    "pymongo>=4.15.3",
+    "selenium>=4.38.0",
+    "tldextract>=5.3.0",
+    "websockets>=16.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/DistriNet/dnetcrawl"
+Repository = "https://github.com/DistriNet/dnetcrawl"
+Issues = "https://github.com/DistriNet/dnetcrawl/issues"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.17",
+    "mypy>=1.18.2",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-timeout>=2.4.0",
+    "ruff>=0.13.2",
+    "ty>=1.1.0",
+    "types-pika>=1.2.0b1",
+    "types-psutil>=7.0.0.20251001",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["dnetcrawl"]
+
+[tool.ruff]
+line-length = 80
+indent-width = 4
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.ruff.lint]
+select = [
+    "E4",     # pycodestyle: import placement
+    "E7",     # pycodestyle: statements (bare `except`, `== None`, lambdas, ...)
+    "E9",     # pycodestyle: syntax and IO errors
+    "W",      # pycodestyle warnings: invalid escape sequences, trailing whitespace
+    "F",      # pyflakes: unused imports/variables, undefined names
+    "I",      # isort: consistent import order
+    "UP",     # pyupgrade: modern syntax for the target Python (`X | None`, `list[int]`)
+    "B",      # bugbear: likely bugs (mutable defaults, `raise` without `from`, ...)
+    "RUF",    # ruff: unreferenced tasks, mutable class attributes, unused `noqa`, ...
+    "A",      # flake8-builtins: names shadowing builtins (`id`, `input`, ...)
+    "T20",    # flake8-print: no `print`, use logging
+    "G",      # flake8-logging-format: constant messages, data in `extra`
+    "LOG",    # flake8-logging: module loggers, never the root logger
+    "PGH",    # pygrep-hooks: `noqa` / `type: ignore` must name a rule
+    "PT",     # flake8-pytest-style: consistent pytest tests
+    "N",      # pep8-naming: snake_case functions/variables, CapWords classes
+    "SLF",    # flake8-self: no access to other objects' `_private` members
+    "ERA",    # eradicate: no commented-out code
+    "SIM",    # flake8-simplify: collapsible `if`s, `key in dict`, `dict.get`, ...
+    "C4",     # flake8-comprehensions: comprehensions instead of `map`/`list(...)`
+    "RET",    # flake8-return: no `else` after `return`/`continue`
+    "PIE",    # flake8-pie: unnecessary `pass`, duplicate class fields, ...
+    "PERF",   # perflint: avoidable work in loops
+    "FURB",   # refurb: simpler stdlib idioms
+    "ASYNC",  # flake8-async: blocking calls (sleep, open, subprocess, HTTP) in async code
+    "TID251", # banned APIs, see `banned-api` below
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"asyncio.create_task".msg = "Spawn tasks in the owning resource's TaskGroup."
+"asyncio.ensure_future".msg = "Spawn tasks in the owning resource's TaskGroup."
+"asyncio.get_event_loop".msg = "Use `asyncio.get_running_loop()`."
+"asyncio.new_event_loop".msg = "The library runs on the caller's event loop."
+"asyncio.set_event_loop".msg = "The library runs on the caller's event loop."
+"asyncio.run".msg = "Only entrypoints and the worker's engine thread start a loop."
+"asyncio.Runner".msg = "Only entrypoints and the worker's engine thread start a loop."
+
+[tool.ruff.lint.per-file-ignores]
+# Entrypoints own the event loop.
+"main.*.py" = ["ERA", "TID251"]
+
+[tool.mypy]
+strict = true
+warn_return_any = true
+check_untyped_defs = true
+enable_error_code = ["unused-awaitable"]
+# Flags abstract classes passed as `type[T]`, e.g. a registry's base class.
+# `Registry` rejects abstract classes at registration instead.
+disable_error_code = ["type-abstract"]
+
+[tool.ty.rules]
+missing-type-argument = "error"
+unsound-return = "error"
+unsound-yield = "error"
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Debug mode reports slow callbacks (blocking calls) and never-retrieved task
+# exceptions; `tests/conftest.py` turns those reports into test failures.
+asyncio_debug = true
+# Turns "coroutine ... was never awaited" into an error.
+filterwarnings = ["error"]
+# A test still running after this prints every thread's stack and ends the
+# run: a stuck thread could keep a failed test from ever finishing.
+timeout = 60
+timeout_method = "thread"
+
+# Import rules, checked by `lint-imports`.
+[tool.importlinter]
+root_package = "dnetcrawl"
+
+[[tool.importlinter.contracts]]
+name = "Layers: a module only imports the layers below it"
+type = "layers"
+containers = ["dnetcrawl"]
+layers = [
+    # The worker runtime.
+    "worker",
+    # Plugin packages; `|` means they don't import each other. Generators
+    # may use what engines produce (e.g. a CDP script's output in a result).
+    "generators | queues | stores",
+    "engines",
+    "browsers",
+    "protocols",
+    # Core modules, which know nothing about the plugins.
+    "capability : command : file : registry : resource",
+    "utils",
+    "log",
+]
