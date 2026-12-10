@@ -25,6 +25,7 @@ class FakeConnection:
         self.close_callbacks: list[CloseCallback] = []
         self.fail_channel = fail_channel
         self.channels: list[FakeChannel] = []
+        self.parameters: pika.connection.Parameters | None = None
 
     def channel(self, on_open_callback: Callback) -> "FakeChannel":
         channel = FakeChannel(self)
@@ -375,16 +376,15 @@ async def test_ack_on_closed_channel_raises() -> None:
         await queue.ack(message)
 
 
-async def test_close_closes_channel_and_ends_iteration() -> None:
+async def test_close_closes_connection_and_ends_iteration() -> None:
     channel = FakeChannel()
     queue = rabbitmq_queue(channel)
 
     async with queue:
         pass
 
-    assert ("close", None) in channel.calls
+    assert channel.connection.closed_by_client
     assert channel.is_closed  # Waited for RabbitMQ to confirm.
-    assert not channel.connection.closed_by_client
     assert await anext(queue, None) is None
 
 
@@ -400,6 +400,7 @@ def fake_connections(
         on_open_error_callback: Callable[[Any, Any], None],
     ) -> FakeConnection:
         connection = FakeConnection(fail_channel)
+        connection.parameters = parameters
         connections.append(connection)
         asyncio.get_running_loop().call_soon(on_open_callback, connection)
         return connection
@@ -416,11 +417,19 @@ async def test_connected_queue_closes_its_connection(
     connections = fake_connections(monkeypatch)
 
     async with await RabbitMQQueue.connect(
-        pika.ConnectionParameters(), "commands"
+        "amqp://user:p%40ss@rabbit:5673/crawl", "commands"
     ) as queue:
         assert queue.queue_name == "commands"
 
     [connection] = connections
+    parameters = connection.parameters
+    assert parameters is not None
+    assert parameters.host == "rabbit"
+    assert parameters.port == 5673
+    assert parameters.virtual_host == "crawl"
+    credentials = parameters.credentials
+    assert isinstance(credentials, pika.PlainCredentials)
+    assert (credentials.username, credentials.password) == ("user", "p@ss")
     assert connection.closed_by_client
     assert connection.is_closed
     assert await anext(queue, None) is None
@@ -432,7 +441,7 @@ async def test_connect_closes_connection_if_channel_fails_to_open(
     connections = fake_connections(monkeypatch, fail_channel=True)
 
     with pytest.raises(QueueClosedError, match="access refused"):
-        await RabbitMQQueue.connect(pika.ConnectionParameters(), "commands")
+        await RabbitMQQueue.connect("amqp://localhost", "commands")
 
     [connection] = connections
     assert connection.closed_by_client
