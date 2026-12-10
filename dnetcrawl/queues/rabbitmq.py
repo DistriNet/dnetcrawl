@@ -32,23 +32,21 @@ class RabbitMQQueue(Queue):
 
     If RabbitMQ closes the channel or cancels the consumer, iteration raises
     `QueueClosedError`.
+
+    Open one with `connect`.
     """
 
-    def __init__(
-        self,
-        channel: Channel,
-        queue_name: str,
-        exchange: str = "",
-        *,
-        prefetch: int = 1,
-        owns_connection: bool = False,
-    ):
-        """`prefetch`: unacked messages RabbitMQ sends ahead.
-        `owns_connection`: `close` also closes the channel's connection."""
-        self.channel = channel
+    def __init__(self) -> None:
+        raise TypeError("Open a RabbitMQQueue with `RabbitMQQueue.connect`")
+
+    def _consume(
+        self, channel: Channel, queue_name: str, exchange: str, prefetch: int
+    ) -> None:
+        """Consumes `queue_name` on `channel`; closing the queue closes the
+        channel's connection."""
+        self._channel = channel
         self.queue_name = queue_name
         self.exchange = exchange
-        self._owns_connection = owns_connection
         # Received, not yet handed out: delivery tag, properties, body.
         self._deliveries = asyncio.Queue[
             tuple[int, pika.BasicProperties, bytes]
@@ -72,13 +70,20 @@ class RabbitMQQueue(Queue):
     @classmethod
     async def connect(
         cls,
-        parameters: pika.connection.Parameters,
+        url: str,
         queue_name: str,
         exchange: str = "",
         *,
         prefetch: int = 1,
     ) -> Self:
-        """Connects to RabbitMQ; closing the queue closes the connection."""
+        """Connects to RabbitMQ at an AMQP URL, e.g.
+        `amqp://user:password@host:5672/vhost?heartbeat=30`; percent-encode
+        the user, password and vhost. Closing the queue closes the
+        connection.
+
+        `prefetch`: unacked messages RabbitMQ sends ahead.
+        """
+        parameters = pika.URLParameters(url)
         connection = await _open_connection(parameters)
         try:
             channel = await _open_channel(connection)
@@ -88,20 +93,17 @@ class RabbitMQQueue(Queue):
         log.info(
             "Connected to RabbitMQ",
             extra={
-                "host": getattr(parameters, "host", None),
-                "virtual_host": getattr(parameters, "virtual_host", None),
+                "host": parameters.host,
+                "virtual_host": parameters.virtual_host,
                 "queue": queue_name,
                 "exchange": exchange,
                 "prefetch": prefetch,
             },
         )
-        return cls(
-            channel,
-            queue_name,
-            exchange,
-            prefetch=prefetch,
-            owns_connection=True,
-        )
+        # Skips `__init__`, which refuses direct construction.
+        queue = cls.__new__(cls)
+        cls._consume(queue, channel, queue_name, exchange, prefetch)
+        return queue
 
     async def __anext__(self) -> Message:
         try:
@@ -122,13 +124,13 @@ class RabbitMQQueue(Queue):
         delivery_tag = self._delivery_tag(message)
         async with self._transaction():
             self._publish(publish)
-            self.channel.basic_ack(delivery_tag)
+            self._channel.basic_ack(delivery_tag)
         del self._in_flight[message]
 
     async def requeue(self, message: Message) -> None:
         delivery_tag = self._delivery_tag(message)
         async with self._transaction():
-            self.channel.basic_nack(delivery_tag, requeue=True)
+            self._channel.basic_nack(delivery_tag, requeue=True)
         del self._in_flight[message]
 
     async def publish(self, messages: Sequence[Message]) -> None:
@@ -136,15 +138,13 @@ class RabbitMQQueue(Queue):
             self._publish(messages)
 
     async def close(self) -> None:
-        """Closes the channel, or the connection if owned, and waits for it.
+        """Closes the connection, and waits for it.
 
         RabbitMQ requeues the messages in flight.
         """
         self._closing = True
         self._deliveries.shutdown(immediate=True)
-        await _close(
-            self.channel.connection if self._owns_connection else self.channel
-        )
+        await _close(self._channel.connection)
         await self._closed.wait()
         log.info("Disconnected from RabbitMQ", extra={"queue": self.queue_name})
 
@@ -204,7 +204,7 @@ class RabbitMQQueue(Queue):
                     "priority": message.priority,
                 },
             )
-            self.channel.basic_publish(
+            self._channel.basic_publish(
                 exchange=self.exchange,
                 routing_key=self.queue_name,
                 body=message.data,
@@ -219,19 +219,19 @@ class RabbitMQQueue(Queue):
     async def _transaction(self) -> AsyncGenerator[None]:
         """Commits the channel calls made in its body as one transaction."""
         async with self._transaction_lock:
-            if not self.channel.is_open:
+            if not self._channel.is_open:
                 raise self._closed_error()
             if not self._transactional:
-                await self._call(self.channel.tx_select)
+                await self._call(self._channel.tx_select)
                 self._transactional = True
             try:
                 yield
             except BaseException:
-                if self.channel.is_open:
-                    await self._call(self.channel.tx_rollback)
+                if self._channel.is_open:
+                    await self._call(self._channel.tx_rollback)
                     log.debug("Rolled back transaction")
                 raise
-            await self._call(self.channel.tx_commit)
+            await self._call(self._channel.tx_commit)
 
     async def _call(
         self, method: Callable[[Callable[[Any], None]], None]

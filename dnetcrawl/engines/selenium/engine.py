@@ -26,7 +26,7 @@ class SeleniumData(TypedDict):
 @engine_registry.register("selenium")
 class SeleniumEngine(Engine[SeleniumData], Configured[SeleniumEngineOptions]):
     browser: Browser  # Created on start.
-    driver: webdriver.Remote | None = None
+    _driver: webdriver.Remote | None = None
 
     async def _start(self) -> None:
         self.browser = browser_registry.create(
@@ -39,18 +39,18 @@ class SeleniumEngine(Engine[SeleniumData], Configured[SeleniumEngineOptions]):
         options.add_experimental_option(
             "debuggerAddress", f"{port.host}:{port.port}"
         )
-        self.driver = webdriver.Chrome(options=options)
+        self._driver = webdriver.Chrome(options=options)
 
     async def _stop(self) -> None:
-        if self.driver:
-            self.driver.quit()
+        if self._driver:
+            self._driver.quit()
 
     async def execute(self, entry: Entry) -> Result:
-        assert self.driver
+        assert self._driver
 
-        self.driver.get(entry.content)
+        self._driver.get(entry.content)
 
         await asyncio.sleep(self.config.page_load_wait)
 
-        data: SeleniumData = {"source": self.driver.page_source}
+        data: SeleniumData = {"source": self._driver.page_source}
         return Result(Output(type(self), data))
