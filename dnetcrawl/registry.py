@@ -8,6 +8,7 @@ from collections.abc import Callable
 from types import ModuleType
 from typing import Any, Protocol, cast, final
 
+from dnetcrawl.utils.extras import MissingExtraError
 from dnetcrawl.utils.generics import type_arguments
 from dnetcrawl.utils.parsing import ParseError, parse
 
@@ -165,6 +166,9 @@ def _config_class(cls: type[Any]) -> type[Any] | None:
 
 
 def load_modules(package: ModuleType, recursive: bool = False) -> None:
+    """Imports the modules of `package`, which registers their plugins, and
+    with `recursive` those of its subpackages. Skips modules whose extra isn't
+    installed."""
     package_path = package.__path__
     package_name = package.__name__
 
@@ -172,6 +176,14 @@ def load_modules(package: ModuleType, recursive: bool = False) -> None:
         package_path, package_name + "."
     ):
         log.debug("Loading module", extra={"module_name": module_name})
-        pkg = importlib.import_module(module_name)
+        try:
+            pkg = importlib.import_module(module_name)
+        except MissingExtraError as e:
+            # Its plugins stay unregistered.
+            log.info(
+                "Skipped module without its extra",
+                extra={"module_name": module_name, "extra": e.extra},
+            )
+            continue
         if recursive and is_pkg:
             load_modules(pkg, recursive=True)

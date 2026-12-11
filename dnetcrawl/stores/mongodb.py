@@ -1,8 +1,13 @@
 import logging
 from typing import Any
 
-import gridfs
-import pymongo
+from dnetcrawl.utils.extras import MissingExtraError
+
+try:
+    import gridfs
+    import pymongo
+except ImportError as e:
+    raise MissingExtraError(__name__, "mongodb") from e
 
 from dnetcrawl.file import File
 from dnetcrawl.log.context import add_event_fields
