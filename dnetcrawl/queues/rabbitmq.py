@@ -4,13 +4,18 @@ import logging
 from collections.abc import AsyncGenerator, Callable, Sequence
 from typing import Any, Self
 
-import pika
-import pika.connection
-from pika.adapters.asyncio_connection import AsyncioConnection
-from pika.channel import Channel
-from pika.connection import Connection
-from pika.exceptions import ConsumerCancelled
-from pika.spec import Basic
+from dnetcrawl.utils.extras import MissingExtraError
+
+try:
+    import pika
+    import pika.connection
+    from pika.adapters.asyncio_connection import AsyncioConnection
+    from pika.channel import Channel
+    from pika.connection import Connection
+    from pika.exceptions import ConsumerCancelled
+    from pika.spec import Basic
+except ImportError as e:
+    raise MissingExtraError(__name__, "rabbitmq") from e
 
 from dnetcrawl.queues.base import Message, Queue, QueueClosedError
 from dnetcrawl.utils.promise import Promise

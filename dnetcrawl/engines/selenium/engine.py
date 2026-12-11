@@ -2,7 +2,12 @@ import asyncio
 import dataclasses
 from typing import TypedDict
 
-from selenium import webdriver
+from dnetcrawl.utils.extras import MissingExtraError
+
+try:
+    from selenium import webdriver
+except ImportError as e:
+    raise MissingExtraError(__name__, "selenium") from e
 
 from dnetcrawl.browsers.base import Browser, browser_registry
 from dnetcrawl.browsers.capability import ChromiumDebugPort

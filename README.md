@@ -123,6 +123,22 @@ module, or load a whole package like the quickstart does:
 load_modules(package, recursive=True)
 ```
 
+It skips modules whose extra isn't installed.
+
+### Extras
+The default install only has what the core needs. The other parts need their
+extra, and raise `MissingExtraError` without it:
+
+```sh
+pip install 'dnetcrawl[rabbitmq,mongodb]'
+```
+
+| Extra | For |
+|---|---|
+| `rabbitmq` | `RabbitMQQueue` |
+| `mongodb` | `MongoDBStore` |
+| `selenium` | the `selenium` engine |
+
 ### Writing your own
 Subclass the base class, add `Configured[...]` if it takes a config, and
 register it with the registry's decorator:
